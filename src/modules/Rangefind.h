@@ -1,7 +1,7 @@
 #pragma once
 
 #include <SoftwareSerial.h>
-#include <Adafruit_BNO08x.h>
+#include "SparkFun_BNO08x_Arduino_Library.h"
 
 #include "PositionModule.h"
 #include "Default.h"
@@ -48,6 +48,7 @@ public:
     float getBearing();
     float getAltitude();
     float getHorizontal();
+    void test();
     // void sendPointOfInterest(NodeNum dest, bool wantReplies, uint8_t channel);
 
     void sendPointOfInterest();

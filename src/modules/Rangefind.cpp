@@ -1,5 +1,6 @@
 #include "Rangefind.h"
-#include <Adafruit_BNO08x.h>
+#include "SparkFun_BNO08x_Arduino_Library.h"
+#include <Wire.h>
 #include "PositionModule.h"
 #include "Default.h"
 #include "GPS.h"
@@ -19,12 +20,18 @@
 #include "target_specific.h"
 #include <Throttle.h>
 
-#define RANGEFIND_BUTTON GPIO_NUM_48
+#define RANGEFIND_BUTTON GPIO_NUM_45
+#define I2C_VCC GPIO_NUM_46
 
 char buff[4] = {0x80, 0x06, 0x03, 0x77};
 unsigned char data[11] = {0};
 
-#define BNO08X_RESET -1
+#define BNO08X_INT -1
+#define BNO08X_RST -1
+
+#define BNO08X_ADDR 0x4A // Alternate address if ADR jumper is closed
+
+BNO08x bno08x;
 
 struct euler_t
 {
@@ -44,7 +51,6 @@ struct a
 sh2_SensorId_t reportType = SH2_ARVR_STABILIZED_RV;
 long reportIntervalUs = 5000;
 
-Adafruit_BNO08x bno08x(BNO08X_RESET);
 sh2_SensorValue_t sensorValue;
 
 HardwareSerial rangefinderSerial(0);
@@ -54,7 +60,7 @@ bool rangeButtonPressed = false;
 
 void setReports()
 {
-    if (!bno08x.enableReport(reportType, reportIntervalUs))
+    if (!bno08x.enableRotationVector())
     {
         failedIMU = true;
     }
@@ -77,57 +83,66 @@ void Rangefind::setupRangefinder()
     dbh.altitude = -1.0;
     dbh.bearing = -1.0;
     dbh.distance = -1.0;
-    pinMode(RANGEFIND_BUTTON, INPUT_PULLUP);
+    pinMode(RANGEFIND_BUTTON, INPUT);
+    pinMode(I2C_VCC, OUTPUT);
+    digitalWrite(I2C_VCC, HIGH);
 
     // Set up the BNO08x
 
     // Try to initialize!
+    Wire.begin();
 
-    if (!bno08x.begin_I2C())
+    for (int i = 0; i < 10; i++)
     {
-        failedIMU = true;
-    }
-    else
-    {
-        setReports();
-    }
-}
-
-void quaternionToEuler(float qr, float qi, float qj, float qk, euler_t *ypr, bool degrees = false)
-{
-
-    float sqr = sq(qr);
-    float sqi = sq(qi);
-    float sqj = sq(qj);
-    float sqk = sq(qk);
-
-    ypr->yaw = atan2(2.0 * (qi * qj + qk * qr), (sqi - sqj - sqk + sqr));
-    ypr->pitch = asin(-2.0 * (qi * qk - qj * qr) / (sqi + sqj + sqk + sqr));
-    ypr->roll = atan2(2.0 * (qj * qk + qi * qr), (-sqi - sqj + sqk + sqr));
-
-    if (degrees)
-    {
-        ypr->yaw *= RAD_TO_DEG;
-        ypr->pitch *= RAD_TO_DEG;
-        ypr->roll *= RAD_TO_DEG;
+        if (bno08x.begin(BNO08X_ADDR, Wire, BNO08X_INT, BNO08X_RST) == false)
+        {
+            failedIMU = true;
+        }
+        else
+        {
+            failedIMU = false;
+            setReports();
+            break;
+        }
+        delay(100);
     }
 }
 
-void quaternionToEulerRV(sh2_RotationVectorWAcc_t *rotational_vector, euler_t *ypr, bool degrees = false)
-{
-    quaternionToEuler(rotational_vector->real, rotational_vector->i, rotational_vector->j, rotational_vector->k, ypr, degrees);
-}
+// void quaternionToEuler(float qr, float qi, float qj, float qk, euler_t *ypr, bool degrees = false)
+// {
 
-void quaternionToEulerGI(sh2_GyroIntegratedRV_t *rotational_vector, euler_t *ypr, bool degrees = false)
-{
-    quaternionToEuler(rotational_vector->real, rotational_vector->i, rotational_vector->j, rotational_vector->k, ypr, degrees);
-}
+//     float sqr = sq(qr);
+//     float sqi = sq(qi);
+//     float sqj = sq(qj);
+//     float sqk = sq(qk);
+
+//     ypr->yaw = atan2(2.0 * (qi * qj + qk * qr), (sqi - sqj - sqk + sqr));
+//     ypr->pitch = asin(-2.0 * (qi * qk - qj * qr) / (sqi + sqj + sqk + sqr));
+//     ypr->roll = atan2(2.0 * (qj * qk + qi * qr), (-sqi - sqj + sqk + sqr));
+
+//     if (degrees)
+//     {
+//         ypr->yaw *= RAD_TO_DEG;
+//         ypr->pitch *= RAD_TO_DEG;
+//         ypr->roll *= RAD_TO_DEG;
+//     }
+// }
+
+// void quaternionToEulerRV(sh2_RotationVectorWAcc_t *rotational_vector, euler_t *ypr, bool degrees = false)
+// {
+//     quaternionToEuler(rotational_vector->real, rotational_vector->i, rotational_vector->j, rotational_vector->k, ypr, degrees);
+// }
+
+// void quaternionToEulerGI(sh2_GyroIntegratedRV_t *rotational_vector, euler_t *ypr, bool degrees = false)
+// {
+//     quaternionToEuler(rotational_vector->real, rotational_vector->i, rotational_vector->j, rotational_vector->k, ypr, degrees);
+// }
 
 float Rangefind::getDistance()
 {
     rangefinderSerial.print(buff);
     int n = 0;
-    return 0.0f;
+    // return 0.0f;
     while (1)
     {
         n++;
@@ -159,7 +174,6 @@ float Rangefind::getDistance()
             }
             else
             {
-
                 return -1.0;
             }
         }
@@ -173,17 +187,25 @@ float Rangefind::getDistance()
 
 bool getSensorEvent()
 {
-    if (bno08x.getSensorEvent(&sensorValue))
+    if (bno08x.getSensorEvent() == true)
     {
-        switch (sensorValue.sensorId)
+
+        // is it the correct sensor data we want?
+        if (bno08x.getSensorEventID() == SENSOR_REPORTID_ROTATION_VECTOR)
         {
-        case SH2_ARVR_STABILIZED_RV:
-            quaternionToEulerRV(&sensorValue.un.arvrStabilizedRV, &ypr, false);
-        case SH2_GYRO_INTEGRATED_RV:
-            quaternionToEulerGI(&sensorValue.un.gyroIntegratedRV, &ypr, false);
-            break;
+
+            float roll = (bno08x.getRoll());   // Convert roll to degrees
+            float pitch = (bno08x.getPitch()); // Convert pitch to degrees
+            float yaw = (bno08x.getYaw());     // Convert yaw / heading to degrees
+
+            ypr.yaw = yaw;
+            ypr.pitch = pitch;
+            ypr.roll = roll;
         }
-        return true;
+        else
+        {
+            return false;
+        }
     }
     else
     {
@@ -195,7 +217,7 @@ DBH Rangefind::getDBH()
 {
     if (failedIMU)
     {
-        dbh.distance = -1.0;
+        dbh.distance = getDistance();
         dbh.bearing = -1.0;
         dbh.altitude = -1.0;
         return dbh;
@@ -215,8 +237,8 @@ DBH Rangefind::getDBH()
 
     if (failedToGetSensorEvent)
     {
-        dbh.distance = -1.0;
-        dbh.bearing = -1.0;
+        dbh.distance = getDistance();
+        dbh.bearing = -2.0;
         dbh.altitude = -1.0;
         return dbh;
     }
@@ -281,7 +303,7 @@ void Rangefind::sendPointOfInterest()
     getDBH();
     if (dbh.distance < 0.0)
     {
-        return;
+        // return;
     }
 
     meshtastic_NodeInfoLite *node = service->refreshLocalMeshNode();
@@ -296,16 +318,15 @@ void Rangefind::sendPointOfInterest()
     {
         nodeDB->setLocalPosition(TypeConversions::ConvertToPosition(node->position));
     }
-    localPosition.seq_number++;
+    // localPosition.seq_number++;
 
     if (localPosition.latitude_i == 0 && localPosition.longitude_i == 0)
     {
-        return;
     }
 
     GeoCoord *current = new GeoCoord(localPosition.latitude_i, localPosition.longitude_i, localPosition.altitude);
-    p.latitude_i = (current->pointAtDistance(dbh.distance, dbh.bearing))->getLatitude();
-    p.longitude_i = (current->pointAtDistance(dbh.distance, dbh.bearing))->getLongitude();
+    p.latitude_i = (current->pointAtDistance(dbh.bearing, dbh.distance))->getLatitude();
+    p.longitude_i = (current->pointAtDistance(dbh.bearing, dbh.distance))->getLongitude();
     // TODO: Precision. Currently its just the perfect accuracy
     p.precision_bits = 32; // change to precision when implemented
     p.has_latitude_i = true;
@@ -378,29 +399,67 @@ void Rangefind::sendPointOfInterest()
 
     meshtastic_MeshPacket *packet = allocDataPacket();
     packet->to = NODENUM_BROADCAST;
-    char *message = new char[60];
-    sprintf(message, "New POI, %.7f, %.7f, %.2f\a", p.latitude_i * 1e-7, p.longitude_i * 1e-7, p.altitude);
+    char *message = new char[90];
+    sprintf(message, "New POI, %.7f, %.7f, Alt = %.2fm, Distance = %.4f, Bearing = %.3f", p.latitude_i * 1e-12, p.longitude_i * 1e-12, p.altitude, dbh.distance, dbh.bearing);
+    // sprintf(message, "Distance %f", dbh.distance);
     packet->decoded.portnum = meshtastic_PortNum_TEXT_MESSAGE_APP;
     packet->want_ack = false;
 
+    size_t messageLength = strlen(message);
+    packet->decoded.payload.size = messageLength;
+
+    memcpy(packet->decoded.payload.bytes, message, messageLength);
     service->sendToMesh(packet, RX_SRC_LOCAL, true);
     delete[] message;
 }
 
+void Rangefind::test()
+{
+    meshtastic_MeshPacket *packet = allocDataPacket();
+    packet->to = NODENUM_BROADCAST;
+    char *message = new char[60];
+    sprintf(message, "HELLO");
+
+    size_t messageLength = strlen(message);
+
+    // Convert message to byte array
+    // std::vector<uint8_t> byteArray(message, message + messageLength);
+
+    packet->decoded.portnum = meshtastic_PortNum_TEXT_MESSAGE_APP;
+    packet->want_ack = false;
+
+    packet->decoded.payload.size = messageLength;
+    memcpy(packet->decoded.payload.bytes, message, messageLength);
+
+    // Ensure the payload size is sufficient
+    // if (packet->decoded.payload.size >= byteArray.size())
+    // {
+    //     memcpy(packet->decoded.payload.bytes, byteArray.data(), byteArray.size());
+    // }
+    // else
+    // {
+    //     // Handle error: payload size is not sufficient
+    //     LOG_ERROR("Payload size is not sufficient to copy the message");
+    // }
+
+    service->sendToMesh(packet, RX_SRC_LOCAL, true);
+}
+
 int32_t Rangefind::runOnce()
 {
-    if (digitalRead(RANGEFIND_BUTTON) == LOW)
+    if (digitalRead(RANGEFIND_BUTTON) == HIGH && !rangeButtonPressed)
     {
         rangeButtonPressed = true;
         sendPointOfInterest();
-        return 500;
+        // test();
+        return 1500;
     }
     else
     {
         rangeButtonPressed = false;
     }
 
-    return 50;
+    return 100;
 }
 
 bool Rangefind::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshtastic_Position *pptr)
