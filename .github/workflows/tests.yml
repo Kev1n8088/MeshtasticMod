@@ -75,7 +75,7 @@ jobs:
           mv coverage_*.info code-coverage-report
 
       - name: Save Code Coverage Report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: code-coverage-report
           path: code-coverage-report
